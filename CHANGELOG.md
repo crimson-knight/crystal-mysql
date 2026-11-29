@@ -1,4 +1,4 @@
-## Unreleased (crimson-knight/crystal-mysql pr-123)
+## v0.19.0 (unreleased, crimson-knight/crystal-mysql pr-123)
 
 * Beryl is the only TLS backend. The `-Duse_openssl` opt-out, kept for one
   release after v0.18.0, is removed: `MySql::TLS` always runs on Beryl
@@ -8,6 +8,10 @@
   TLSv1.3`), or is reached with `ssl-mode=disabled` on a trusted network.
 * CI drops the `-Duse_openssl` spec run and checks that a `-Duse_openssl`
   build links no OpenSSL.
+* Beryl 0.2.5 (cc0948fd): faster TLS 1.3 on x86-64 (AES-GCM,
+  ChaCha20-Poly1305, SHA-512, RSA, P-256, X25519 and Ed25519 from 0.2.4, MD5
+  on AMD Zen from 0.2.5). Beryl 0.2.4 changed what a failed AEAD
+  `decrypt(..., into:)` leaves in the buffer; crystal-mysql makes no such call.
 
 ## v0.18.2 (2026-11-25, crimson-knight/crystal-mysql pr-123)
 
