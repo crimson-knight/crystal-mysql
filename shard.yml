@@ -7,10 +7,10 @@ dependencies:
     version: ~> 0.14.0
   # TLS 1.3 and the password hashes, in Crystal (no OpenSSL). The same Beryl
   # release Grant and Amber depend on, so an app holds one Beryl; shard.lock
-  # pins its commit and checksum.
+  # pins its checksum.
   beryl:
     github: amberframework/beryl
-    commit: d14599436532a28029a100c410646de03895637b
+    version: "0.2.6"
 
 authors:
   - Juan Wajnerman <jwajnerman@manas.tech>

@@ -12,8 +12,8 @@
   ChaCha20-Poly1305, SHA-512, RSA, P-256, X25519 and Ed25519 from 0.2.4, MD5
   on AMD Zen from 0.2.5). Beryl 0.2.4 changed what a failed AEAD
   `decrypt(..., into:)` leaves in the buffer; crystal-mysql makes no such call.
-* Beryl 0.2.6, the release Grant and Amber depend on, so an app resolves one
-  Beryl (0.2.6 adds TLS `close_write`; nothing here calls it).
+* Beryl 0.2.6 (d3c04cf), the release Grant and Amber depend on, so an app
+  resolves one Beryl (0.2.6 adds TLS `close_write`; nothing here calls it).
 
 ## v0.18.2 (2026-11-25, crimson-knight/crystal-mysql pr-123)
 
