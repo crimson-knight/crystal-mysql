@@ -2,8 +2,8 @@ version: 2.0
 shards:
   beryl:
     git: https://github.com/amberframework/beryl.git
-    version: 0.2.5+git.commit.cc0948fd41b9026ceed2a60e601b8e3088d9a6f2
-    checksum: sha256-v2:6e9525ee01e3898433853d7252579a65dd77fb1d48ae65d2c8e38bacc1214eb9
+    version: 0.2.6
+    checksum: sha256-v2:9c303e4143ce7a76b01f1cc5261e3fc216c09ec9e4f0073699260fb185d4c588
 
   db:
     git: https://github.com/crystal-lang/crystal-db.git

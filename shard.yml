@@ -5,11 +5,12 @@ dependencies:
   db:
     github: crystal-lang/crystal-db
     version: ~> 0.14.0
-  # TLS 1.3 and the password hashes, in Crystal (no OpenSSL). Pinned to the
-  # commit of Beryl 0.2.5 (x86-64 speed work); shard.lock records it.
+  # TLS 1.3 and the password hashes, in Crystal (no OpenSSL). The same Beryl
+  # release Grant and Amber depend on, so an app holds one Beryl; shard.lock
+  # pins its checksum.
   beryl:
     github: amberframework/beryl
-    commit: cc0948fd41b9026ceed2a60e601b8e3088d9a6f2 # v0.2.5
+    version: "0.2.6"
 
 authors:
   - Juan Wajnerman <jwajnerman@manas.tech>
