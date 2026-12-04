@@ -1,4 +1,10 @@
-## v0.19.0 (unreleased, crimson-knight/crystal-mysql pr-123)
+## v0.20.0 (unreleased, crimson-knight/crystal-mysql release-0.20)
+
+* Beryl 0.2.6 (d3c04cf), the release Grant and Amber 2.0.0-beta.18 depend
+  on, so an app resolves one Beryl (0.2.6 adds TLS `close_write`; nothing
+  here calls it).
+
+## v0.19.0 (2026-11-29, crimson-knight/crystal-mysql pr-123)
 
 * Beryl is the only TLS backend. The `-Duse_openssl` opt-out, kept for one
   release after v0.18.0, is removed: `MySql::TLS` always runs on Beryl
@@ -12,8 +18,6 @@
   ChaCha20-Poly1305, SHA-512, RSA, P-256, X25519 and Ed25519 from 0.2.4, MD5
   on AMD Zen from 0.2.5). Beryl 0.2.4 changed what a failed AEAD
   `decrypt(..., into:)` leaves in the buffer; crystal-mysql makes no such call.
-* Beryl 0.2.6 (d3c04cf), the release Grant and Amber depend on, so an app
-  resolves one Beryl (0.2.6 adds TLS `close_write`; nothing here calls it).
 
 ## v0.18.2 (2026-11-25, crimson-knight/crystal-mysql pr-123)
 
