@@ -14,6 +14,10 @@
   `decrypt(..., into:)` leaves in the buffer; crystal-mysql makes no such call.
 * Beryl 0.2.6 (d3c04cf), the release Grant and Amber depend on, so an app
   resolves one Beryl (0.2.6 adds TLS `close_write`; nothing here calls it).
+* Beryl 0.2.7 (3565fd8), the release Grant and Amber move to. The TLS client
+  now offers X25519MLKEM768 (post-quantum hybrid) first and sends an X25519
+  share beside it, so a MySQL server built on an OpenSSL without ML-KEM still
+  completes in one round trip; each handshake flight goes out in one write.
 
 ## v0.18.2 (2026-11-25, crimson-knight/crystal-mysql pr-123)
 
