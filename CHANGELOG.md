@@ -18,6 +18,10 @@
   now offers X25519MLKEM768 (post-quantum hybrid) first and sends an X25519
   share beside it, so a MySQL server built on an OpenSSL without ML-KEM still
   completes in one round trip; each handshake flight goes out in one write.
+* Beryl 0.2.9 (the release Amber v2-dev and Grant move to). It adds ML-DSA
+  certificates and signatures, ML-KEM-1024 and a CNSA 2.0 profile, all
+  opt-in, and `Socket#flush` takes its write lock once. A MySQL client
+  configured as before negotiates as it did on 0.2.7.
 
 ## v0.18.2 (2026-11-25, crimson-knight/crystal-mysql pr-123)
 
