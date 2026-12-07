@@ -10,7 +10,7 @@ dependencies:
   # pins its checksum.
   beryl:
     github: amberframework/beryl
-    version: "0.2.7"
+    version: "0.2.9"
 
 authors:
   - Juan Wajnerman <jwajnerman@manas.tech>
