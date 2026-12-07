@@ -1,4 +1,19 @@
-## v0.20.0 (unreleased, crimson-knight/crystal-mysql release-0.20)
+## v0.21.0 (2026-12-07, crimson-knight/crystal-mysql release-0.20)
+
+* Beryl 0.2.9 (edb9f6d), the release Grant 0.31.0 and Amber 2.0.0-beta.19
+  depend on, so an app resolves one Beryl. Beryl 0.2.8 and 0.2.9 add ML-DSA
+  certificates and signatures, ML-KEM-1024 and a CNSA 2.0 profile, all
+  opt-in, and `Socket#flush` takes its write lock once. A MySQL client
+  configured as before negotiates as it did on 0.2.7.
+* From Beryl 0.2.7 (3565fd8), which no crystal-mysql release carried: the TLS
+  client now offers X25519MLKEM768 (post-quantum hybrid) first and sends an
+  X25519 share beside it, so a MySQL server built on an OpenSSL without ML-KEM
+  still completes in one round trip; each handshake flight goes out in one
+  write.
+* No API change from v0.20.0. An app on Amber 2.0.0-beta.18 (Beryl 0.2.6)
+  stays on v0.20.0.
+
+## v0.20.0 (2026-12-04, crimson-knight/crystal-mysql release-0.20)
 
 * Beryl 0.2.6 (d3c04cf), the release Grant and Amber 2.0.0-beta.18 depend
   on, so an app resolves one Beryl (0.2.6 adds TLS `close_write`; nothing
