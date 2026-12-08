@@ -1,3 +1,11 @@
+## v0.21.1 (2026-12-08, crimson-knight/crystal-mysql release-0.20)
+
+* Beryl 0.2.10 (9a21a4b), the release the coming Grant 0.31.1 and Amber
+  2.0.0-beta.20 depend on, so an app resolves one Beryl. See the
+  [Beryl 0.2.10 release notes](https://github.com/amberframework/beryl/releases/tag/v0.2.10).
+* No API change from v0.21.0. An app on Amber 2.0.0-beta.19 (Beryl 0.2.9)
+  stays on v0.21.0.
+
 ## v0.21.0 (2026-12-07, crimson-knight/crystal-mysql release-0.20)
 
 * Beryl 0.2.9 (edb9f6d), the release Grant 0.31.0 and Amber 2.0.0-beta.19
