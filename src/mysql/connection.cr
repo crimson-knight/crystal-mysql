@@ -386,7 +386,18 @@ class MySql::Connection < DB::Connection
   #
   # MariaDB reports a version containing `MariaDB` (e.g. `"12.2.2-MariaDB-ubu2404"`), MySQL does not.
   def server_name : String?
-    @server_version.includes?("MariaDB") ? "MariaDB" : "MySQL"
+    Connection.server_name_for(@server_version)
+  end
+
+  # Returns the product a server that reports *version* in its handshake is:
+  # `"MariaDB"` when *version* contains `MariaDB`, otherwise `"MySQL"`.
+  #
+  # ```
+  # MySql::Connection.server_name_for("8.4.9")                         # => "MySQL"
+  # MySql::Connection.server_name_for("5.5.5-10.11.6-MariaDB-ubu2204") # => "MariaDB"
+  # ```
+  def self.server_name_for(version : String) : String
+    version.includes?("MariaDB") ? "MariaDB" : "MySQL"
   end
 
   # :inherit:
