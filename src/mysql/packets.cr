@@ -37,8 +37,10 @@ module MySql::Protocol
     getter charset : UInt8
     getter server_capabilities : Capability
     getter server_plugin_name : String
+    # The server's version string, as the handshake reports it.
+    getter server_version : String
 
-    def initialize(@auth_plugin_data, @charset, @server_capabilities, @server_plugin_name)
+    def initialize(@auth_plugin_data, @charset, @server_capabilities, @server_plugin_name, @server_version)
     end
 
     def self.read(packet : MySql::ReadPacket)
@@ -64,7 +66,7 @@ module MySql::Protocol
       packet.read_byte!
       server_plugin_name = packet.read_string
 
-      HandshakeV10.new(auth_data, charset, server_capabilities, server_plugin_name)
+      HandshakeV10.new(auth_data, charset, server_capabilities, server_plugin_name, version)
     end
   end
 

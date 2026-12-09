@@ -1,3 +1,15 @@
+## v0.22.0 (2026-12-09, crimson-knight/crystal-mysql release-0.20)
+
+* crystal-db 0.15 (`~> 0.15.0`, locked at 0.15.0, ec7b045). crystal-db 0.15
+  makes `DB::Connection#driver_name` abstract and adds `#server_name` and
+  `#server_version`. `MySql::Connection` implements all three as upstream
+  crystal-mysql 0.18.0 does: `driver_name` is `"mysql"`, `server_version` is
+  the version string the server sends in its handshake, and `server_name` is
+  `"MariaDB"` when that string contains `MariaDB`, otherwise `"MySQL"`.
+* `MySql::Protocol::HandshakeV10` keeps the server version it reads
+  (`#server_version`); its constructor takes it as a fifth argument.
+* An app on crystal-db 0.14 (Grant 0.31.x) stays on v0.21.1.
+
 ## v0.21.1 (2026-12-08, crimson-knight/crystal-mysql release-0.20)
 
 * Beryl 0.2.10 (9a21a4b), the release the coming Grant 0.31.1 and Amber
