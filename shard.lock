@@ -7,6 +7,6 @@ shards:
 
   db:
     git: https://github.com/crystal-lang/crystal-db.git
-    version: 0.14.0
-    checksum: sha256-v2:1eb6f1bf214c7b5a8135b5fb626ef4d55fae66ac85ed1e01c45c3b079a72df4e
+    version: 0.15.0
+    checksum: sha256-v2:e7bed32e11b4d05384a5f2795808ac86682594a390c3c7b5a12d7e961f7b07f8
 
