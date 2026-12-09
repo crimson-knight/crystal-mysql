@@ -1,6 +1,6 @@
 ## v0.22.0 (2026-12-09, crimson-knight/crystal-mysql release-0.20)
 
-* crystal-db 0.15 (`~> 0.15.0`, locked at 0.15.0, ec7b045). crystal-db 0.15
+* crystal-db 0.15.0 (ec7b045), pinned exactly, as Grant pins it. crystal-db 0.15
   makes `DB::Connection#driver_name` abstract and adds `#server_name` and
   `#server_version`. `MySql::Connection` implements all three as upstream
   crystal-mysql 0.18.0 does: `driver_name` is `"mysql"`, `server_version` is

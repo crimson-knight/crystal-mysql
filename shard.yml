@@ -4,7 +4,7 @@ version: 0.22.0
 dependencies:
   db:
     github: crystal-lang/crystal-db
-    version: ~> 0.15.0
+    version: "0.15.0"
   # TLS 1.3 and the password hashes, in Crystal (no OpenSSL). The same Beryl
   # release Grant and Amber depend on, so an app holds one Beryl; shard.lock
   # pins its checksum.
