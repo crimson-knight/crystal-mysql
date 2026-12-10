@@ -23,4 +23,7 @@ history_words: [since, before, until, added in, changed in, fixed in, new in]
 
 # Sentences, as {path, text}, whose numbers stay as written: another
 # project's version, a past release.
-allowed_text: []
+allowed_text:
+  # The README pins a release by its tag commit. A new release changes the
+  # commit and this label together, by hand, after the tag exists.
+  - {path: README.md, text: "commit: ab5128bfe473618e9c86d6303fbf486d61430e8a # v0.22.0"}

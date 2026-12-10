@@ -20,12 +20,13 @@ Contributions are most welcome.
 
 ## Installation
 
-Add this to your application's `shard.yml`:
+Add this to your application's `shard.yml`, pinned by commit to a release (each [release](https://github.com/crimson-knight/crystal-mysql/releases) names its commit):
 
 ```yml
 dependencies:
   mysql:
-    github: crystal-lang/crystal-mysql
+    github: crimson-knight/crystal-mysql
+    commit: ab5128bfe473618e9c86d6303fbf486d61430e8a # v0.22.0
 ```
 
 ## Usage
