@@ -12,13 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
         crystal: [1.0.0, latest, nightly]
         mysql_docker_image: ["mysql:5.6", "mysql:5.7"]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1
+        uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1
         with:
           crystal: ${{ matrix.crystal }}
 
@@ -27,12 +27,23 @@ jobs:
 
       - name: Setup MySQL
         run: |
-          docker run -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -p 3306:3306 -d ${{ matrix.mysql_docker_image }}
-          docker ps -a                                            # log docker image
-          while ! echo exit | nc localhost 3306; do sleep 5; done # wait mysql to start accepting connections
+          docker run --name mysql -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -p 3306:3306 -d ${{ matrix.mysql_docker_image }}
+          docker ps -a # log docker image
+          # Wait until MySQL answers a query, not only the TCP port: the 5.6 image
+          # accepts connections before its handshake works. Give up after 180 seconds.
+          for attempt in $(seq 1 60); do
+            if docker exec mysql mysql --protocol=tcp -h127.0.0.1 -uroot -e 'SELECT 1' >/dev/null 2>&1; then
+              echo "MySQL answered a query after $attempt attempt(s)"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::MySQL did not answer SELECT 1 within 180 seconds"
+          docker logs mysql
+          exit 1
 
       - name: Download source
-        uses: actions/checkout@v2
+        uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e # v2
 
       - name: Install shards
         run: shards install
@@ -42,4 +53,4 @@ jobs:
 
       - name: Check formatting
         run: crystal tool format; git diff --exit-code
-        if: matrix.crystal == 'latest' && matrix.os == 'ubuntu-latest'
+        if: matrix.crystal == 'latest' && matrix.os == 'ubuntu-24.04'
