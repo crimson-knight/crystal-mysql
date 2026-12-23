@@ -3,7 +3,15 @@ require "./auth"
 require "./tls"
 
 class MySql::Connection < DB::Connection
-  class PacketError < Exception; end
+  class PacketError < Exception
+    # The server's error code from an ERR packet (MySQL/MariaDB), or `nil` for a
+    # client-side protocol error this shard raises on its own.
+    getter code : UInt16?
+
+    def initialize(message : String, @code : UInt16? = nil)
+      super(message)
+    end
+  end
 
   enum SSLMode
     Disabled
@@ -247,9 +255,10 @@ class MySql::Connection < DB::Connection
 
   # :nodoc:
   def handle_err_packet(packet)
-    error_code = packet.read_fixed_int(2)
-    packet.read_byte_array(6)
-    message = packet.read_string
+    error_code = packet.read_fixed_int(2).to_u16!
+    packet.read_byte_array(6) # sql_state_marker (1) + sql_state (5)
+    server_message = packet.read_string
+    message = "Error #{error_code}: #{server_message}"
 
     # https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html
     # https://dev.mysql.com/doc/mysql-errors/8.0/en/client-error-reference.html
@@ -260,9 +269,9 @@ class MySql::Connection < DB::Connection
     # Error 2013: Lost connection to MySQL server during query
     case error_code
     when 1053, 1152, 1927, 2006, 2013
-      raise DB::ConnectionLost.new(self, PacketError.new(message))
+      raise DB::ConnectionLost.new(self, PacketError.new(message, error_code))
     else
-      raise PacketError.new(message)
+      raise PacketError.new(message, error_code)
     end
   end
 
