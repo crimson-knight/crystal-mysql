@@ -38,6 +38,7 @@ class ScriptedMysqlServer
     @error_code : UInt16 = 3024_u16,
     @error_message : String = "Query execution was interrupted, maximum statement execution time exceeded",
     @ending : Ending = Ending::Error,
+    @long_value : String = "abc",
   )
     @server = TCPServer.new("127.0.0.1", 0)
     @port = @server.local_address.port
@@ -226,11 +227,13 @@ class ScriptedMysqlServer
 
     # A row whose first value is written with the 8-byte length prefix (0xFE).
     # The length is small on the wire so the packet stays tiny, but the leading
-    # 0xFE is what a naive reader mistakes for EOF.
+    # 0xFE is what a naive reader mistakes for EOF. An empty value gives a packet
+    # of exactly nine bytes (1 marker + 8 length) — the first size that is not an
+    # EOF packet.
     row = IO::Memory.new
-    row.write_byte(0xfe_u8)    # length-encoded integer, 8-byte form
-    write_fixed_int(row, 3, 8) # value length = 3
-    row << "abc"
+    row.write_byte(0xfe_u8)                       # length-encoded integer, 8-byte form
+    write_fixed_int(row, @long_value.bytesize, 8) # value length, 8-byte form
+    row << @long_value
     send_packet(socket, seq, row.to_slice)
     seq += 1
     send_packet(socket, seq, eof_packet)

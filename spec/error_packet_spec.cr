@@ -44,9 +44,11 @@ private def with_scripted_server(
   kind : Symbol,
   rows_before_error : Int32,
   ending : ScriptedMysqlServer::Ending = ScriptedMysqlServer::Ending::Error,
+  *,
+  long_value : String = "abc",
   &
 )
-  server = ScriptedMysqlServer.new(kind, rows_before_error, TIMEOUT_CODE, TIMEOUT_MESSAGE, ending)
+  server = ScriptedMysqlServer.new(kind, rows_before_error, TIMEOUT_CODE, TIMEOUT_MESSAGE, ending, long_value)
   database = DB.open(server.url)
   begin
     yield database, server
@@ -193,6 +195,24 @@ describe "a text row whose first value begins with 0xFE" do
       end
 
       values.should eq(["abc"])
+    end
+  end
+
+  it "reads a 0xFE row of exactly nine bytes (one past the EOF size) as data, not the end" do
+    # An EOF packet is under nine bytes; a 0xFE value length of zero makes a
+    # nine-byte packet (1 marker + 8 length). Nine is the boundary: it must be
+    # read as a data row whose value is the empty string, not as the end.
+    with_scripted_server(:text, 0, ScriptedMysqlServer::Ending::LongValueBeforeEof, long_value: "") do |database, _server|
+      values = [] of String
+      within(OPERATION_DEADLINE) do
+        database.unprepared.query("SELECT long_value") do |result_set|
+          while result_set.move_next
+            values << result_set.read.as(String)
+          end
+        end
+      end
+
+      values.should eq([""])
     end
   end
 end
