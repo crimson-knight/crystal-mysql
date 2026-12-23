@@ -58,8 +58,8 @@ private def with_scripted_server(
   end
 end
 
-# Drives a query of *kind* and reads every row until the stream ends. Returns the
-# number of rows read before control left the loop.
+# Drives a query of *kind* and reads every row until the stream ends. Counts each
+# row read in *rows_read_counter*, which keeps its count when a read raises.
 private def read_all_rows(database : DB::Database, kind : Symbol, rows_read_counter : Array(Int32)) : Nil
   reader = ->(result_set : DB::ResultSet) do
     while result_set.move_next
