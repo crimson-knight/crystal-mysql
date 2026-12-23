@@ -19,6 +19,7 @@ class MySql::TextResultSet < DB::ResultSet
     @first_byte = 0u8
     @eof_reached = false
     @first_row_packet = false
+    @connection_released = false
   end
 
   def do_close
@@ -29,7 +30,12 @@ class MySql::TextResultSet < DB::ResultSet
       row_packet.discard
     end
   ensure
-    super
+    # Release the connection exactly once. A close before the rows were drained
+    # re-raises the server's mid-stream error out of the loop above, so
+    # DB::Disposable never marks the result closed and may call #do_close again;
+    # releasing a second time would return the live connection to the pool twice.
+    super unless @connection_released
+    @connection_released = true
   end
 
   def move_next : Bool
@@ -43,7 +49,20 @@ class MySql::TextResultSet < DB::ResultSet
     @row_packet = row_packet = @conn.build_read_packet
 
     @first_byte = row_packet.read_byte!
-    if @first_byte == 0xfe # EOF
+
+    # A mid-stream ERR packet (0xFF) ends the command (for example a statement
+    # timeout or KILL QUERY). Mark the result ended first so #do_close returns at
+    # once, then raise the server's error instead of reading a row packet that
+    # the server will never send.
+    if @first_byte == 0xff
+      @eof_reached = true
+      @conn.handle_err_packet(row_packet)
+    end
+
+    # EOF packet: 0xFE in a short (< 9 byte) packet. A text row whose first value
+    # is long enough to use the 8-byte length-encoded form also begins with 0xFE,
+    # but in a packet of 9 bytes or more; that is a data row, not the end.
+    if @first_byte == 0xfe && row_packet.length < 9
       @eof_reached = true
       return false
     end

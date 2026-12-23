@@ -1,3 +1,18 @@
+## v0.22.1 (2026-12-23, crimson-knight/crystal-mysql release/0.22)
+
+* A server error in the middle of a result set now raises. When the server
+  ends a query after some rows (`KILL QUERY`, `max_execution_time`), the
+  driver reads the error packet, ends the result set and raises
+  `MySql::Connection::PacketError`; the connection stays usable. Before, the
+  next read waited forever.
+* `MySql::Connection::PacketError#code` holds the server's error number
+  (`UInt16`), or `nil` when the driver itself raised the error.
+* Upgrade note: every server error message now begins with `Error <code>: `,
+  for example `Error 1317: Query execution was interrupted`. Code that compares
+  a whole message needs that prefix; better, it compares `#code`.
+* A row whose first byte is `0xFE` in a packet of nine bytes or more is read as
+  data. Before, it ended the results early.
+
 ## v0.22.0 (2026-12-09, crimson-knight/crystal-mysql release-0.20)
 
 * crystal-db 0.15.0 (ec7b045), pinned exactly, as Grant pins it. crystal-db

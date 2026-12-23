@@ -1,7 +1,11 @@
 class MySql::ReadPacket < IO
   getter remaining : Int32 = 0
   getter seq : UInt8 = 0u8
-  @length : Int32 = 0
+  # The payload length from the packet header. Exposed so a result set can tell a
+  # short EOF packet (< 9 bytes) from a data row that merely opens with the 0xFE
+  # length-encoding marker. (Pre-existing Int32 field; left as Int32 because the
+  # header arithmetic below builds it as Int32.)
+  getter length : Int32 = 0
 
   def initialize(@io : IO, @connection : Connection)
     @length = 0

@@ -21,6 +21,7 @@ class MySql::ResultSet < DB::ResultSet
 
     @header = 0u8
     @eof_reached = false
+    @connection_released = false
   end
 
   def do_close
@@ -31,7 +32,12 @@ class MySql::ResultSet < DB::ResultSet
       row_packet.discard
     end
   ensure
-    super
+    # Release the connection exactly once. A close before the rows were drained
+    # re-raises the server's mid-stream error out of the loop above, so
+    # DB::Disposable never marks the result closed and may call #do_close again;
+    # releasing a second time would return the live connection to the pool twice.
+    super unless @connection_released
+    @connection_released = true
   end
 
   def move_next : Bool
@@ -45,7 +51,20 @@ class MySql::ResultSet < DB::ResultSet
     @row_packet = row_packet = @conn.build_read_packet
 
     @header = row_packet.read_byte!
-    if @header == 0xfe # EOF
+
+    # A mid-stream ERR packet (0xFF) ends the command (for example a statement
+    # timeout or KILL QUERY). Mark the result ended first so #do_close returns at
+    # once, then raise the server's error instead of reading a row packet that
+    # the server will never send.
+    if @header == 0xff
+      @eof_reached = true
+      @conn.handle_err_packet(row_packet)
+    end
+
+    # EOF packet: 0xFE in a short (< 9 byte) packet. A binary protocol row always
+    # begins with 0x00, so 0xFE is unambiguous here; the length check keeps the
+    # rule identical to the text result set.
+    if @header == 0xfe && row_packet.length < 9
       @eof_reached = true
       return false
     end
