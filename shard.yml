@@ -1,5 +1,5 @@
 name: mysql
-version: 0.22.1
+version: 0.22.2
 
 dependencies:
   db:
@@ -10,7 +10,7 @@ dependencies:
   # pins its checksum.
   beryl:
     github: amberframework/beryl
-    version: "0.2.10"
+    version: "0.2.14"
 
 authors:
   - Juan Wajnerman <jwajnerman@manas.tech>
