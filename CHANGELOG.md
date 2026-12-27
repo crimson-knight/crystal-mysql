@@ -1,3 +1,8 @@
+## v0.22.2 (2026-12-27, crimson-knight/crystal-mysql release/0.22)
+
+* The driver now requires [Beryl 0.2.14](https://github.com/amberframework/beryl/releases/tag/v0.2.14).
+  This release includes Beryl's certificate verification fixes.
+
 ## v0.22.1 (2026-12-23, crimson-knight/crystal-mysql release/0.22)
 
 * A server error in the middle of a result set now raises. When the server
