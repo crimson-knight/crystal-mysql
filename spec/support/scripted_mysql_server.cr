@@ -28,6 +28,12 @@ class ScriptedMysqlServer
   # fresh connection (for example after a double release closed the live one)
   # shows up here as a second accept.
   getter connections_accepted : Int32 = 0
+  # The first byte of every command received, in order.
+  getter list_of_commands = [] of UInt8
+  # The id in every COM_STMT_CLOSE received, in order.
+  getter list_of_closed_statement_ids = [] of UInt32
+
+  @client : TCPSocket?
 
   # *kind* is `:text` (the trap lands on a COM_QUERY) or `:prepared` (on a
   # COM_STMT_EXECUTE). The first matching command gets the scripted ending; every
@@ -39,6 +45,7 @@ class ScriptedMysqlServer
     @error_message : String = "Query execution was interrupted, maximum statement execution time exceeded",
     @ending : Ending = Ending::Error,
     @long_value : String = "abc",
+    @statement_id : UInt32 = 1_u32,
   )
     @server = TCPServer.new("127.0.0.1", 0)
     @port = @server.local_address.port
@@ -56,8 +63,16 @@ class ScriptedMysqlServer
     # already closed
   end
 
+  # Ends the current client's connection, as a server restart does. Returns once
+  # the client's side has the end of the stream.
+  def hang_up : Nil
+    @client.try(&.close)
+    sleep 20.milliseconds
+  end
+
   private def accept_loop : Nil
     while socket = @server.accept?
+      @client = socket
       handle_connection(socket)
     end
   rescue
@@ -82,6 +97,7 @@ class ScriptedMysqlServer
       payload = read_client_packet(socket)
       return if payload.empty?
 
+      list_of_commands << payload[0]
       case payload[0]
       when 0x01_u8 # COM_QUIT
         return
@@ -92,7 +108,7 @@ class ScriptedMysqlServer
       when 0x17_u8 # COM_STMT_EXECUTE (binary protocol)
         serve_query(socket, text: false)
       when 0x19_u8 # COM_STMT_CLOSE — the server sends nothing back
-        next
+        list_of_closed_statement_ids << IO::ByteFormat::LittleEndian.decode(UInt32, payload[1, 4])
       else
         send_ok(socket) # COM_PING, SET, and anything else the pool sends
       end
@@ -189,12 +205,12 @@ class ScriptedMysqlServer
 
   private def send_prepare_response(socket : TCPSocket) : Nil
     io = IO::Memory.new
-    io.write_byte(0x00_u8)    # OK status
-    write_fixed_int(io, 1, 4) # statement id
-    write_fixed_int(io, 1, 2) # number of columns
-    write_fixed_int(io, 0, 2) # number of params
-    io.write_byte(0x00_u8)    # reserved
-    write_fixed_int(io, 0, 2) # warning count
+    io.write_byte(0x00_u8)                # OK status
+    write_fixed_int(io, @statement_id, 4) # statement id
+    write_fixed_int(io, 1, 2)             # number of columns
+    write_fixed_int(io, 0, 2)             # number of params
+    io.write_byte(0x00_u8)                # reserved
+    write_fixed_int(io, 0, 2)             # warning count
     send_packet(socket, 1, io.to_slice)
     send_packet(socket, 2, column_definition("c", 0x03_u8)) # LONG
     send_packet(socket, 3, eof_packet)
