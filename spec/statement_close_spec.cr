@@ -2,7 +2,10 @@ require "./spec_helper"
 require "./support/scripted_mysql_server"
 
 COM_QUIT         = 0x01_u8
+COM_QUERY        = 0x03_u8
 COM_STMT_PREPARE = 0x16_u8
+COM_STMT_EXECUTE = 0x17_u8
+COM_STMT_CLOSE   = 0x19_u8
 
 # The query that counts the statements the server holds for *connection*.
 private def held_by(connection : DB::Connection) : String
@@ -19,9 +22,9 @@ end
 
 # Waits until the server has seen *count* commands, at most two seconds.
 private def commands_after(server : ScriptedMysqlServer, count : Int32) : Array(UInt8)
-  200.times do
+  2000.times do
     break if server.list_of_commands.size >= count
-    sleep 10.milliseconds
+    sleep 1.millisecond
   end
   server.list_of_commands
 end
@@ -46,8 +49,8 @@ describe MySql::Statement do
 
     it "keeps every row of a result set that is half read, its own and another statement's" do
       with_db "crystal_mysql_test" do |db|
-        db.exec "create table numbers (n int, filler varchar(1000))"
-        db.exec "insert into numbers with recursive s as (select 1 n union all select n + 1 from s where n < 1000) select n, repeat('x', 1000) from s"
+        db.unprepared.exec "create table numbers (n int, filler varchar(1000))"
+        db.unprepared.exec "insert into numbers with recursive s as (select 1 n union all select n + 1 from s where n < 1000) select n, repeat('x', 1000) from s"
 
         db.using_connection do |cnn|
           other = cnn.prepared("SELECT 1")
@@ -106,6 +109,43 @@ describe MySql::Statement do
       end
     end
 
+    # Rules: an open statement is freed once, a closed one sends nothing, a closed
+    # connection sends nothing, and the quit packet frees what is still open.
+    it "sends exactly what every order of four steps asks for" do
+      steps = {:prepare, :query, :close_first, :close_last, :close_connection}
+      with_scripted_server do |server|
+        Indexable.each_cartesian(Array.new(4) { steps }) do |order|
+          cnn = DB.connect(server.url)
+          statements = [] of DB::Statement
+          expected = [] of UInt8
+          order.each_with_index do |step, index|
+            next if expected.last? == COM_QUIT && !step.in?(:close_first, :close_last)
+            case step
+            when :prepare
+              statements << cnn.prepared("SELECT #{index}")
+              expected << COM_STMT_PREPARE
+            when :query
+              cnn.unprepared.scalar("SELECT reuse").should eq("reused")
+              expected << COM_QUERY
+            when :close_connection
+              cnn.close
+              expected << COM_QUIT
+            else
+              next unless statement = step == :close_first ? statements.first? : statements.last?
+              expected << COM_STMT_CLOSE unless statement.closed?
+              statement.close
+              statement.closed?.should be_true
+            end
+          end
+          cnn.close
+          expected << COM_QUIT unless expected.last? == COM_QUIT
+
+          commands_after(server, expected.size).should eq(expected)
+          server.list_of_commands.clear
+        end
+      end
+    end
+
     it "raises nothing when the server has ended the connection, and closes that connection" do
       with_scripted_server do |server|
         cnn = DB.connect(server.url)
@@ -118,6 +158,35 @@ describe MySql::Statement do
           sleep 20.milliseconds # until the refusal of the packet has arrived
         end
         cnn.closed?.should be_true
+      end
+    end
+
+    it "is left to the cache for a statement that a pool runs again" do
+      with_scripted_server do |server|
+        DB.open server.url do |db|
+          2.times { db.scalar("SELECT 1").should eq(123) }
+        end
+        commands_after(server, 4).should eq([COM_STMT_PREPARE, COM_STMT_EXECUTE, COM_STMT_EXECUTE, COM_QUIT])
+      end
+    end
+
+    it "reports a lost connection to the next command, whatever its kind" do
+      with_scripted_server do |server|
+        list_of_commands = [
+          ->(_cnn : DB::Connection, statement : DB::Statement) { statement.scalar },
+          ->(cnn : DB::Connection, _statement : DB::Statement) { cnn.prepared("SELECT 3").scalar },
+          ->(cnn : DB::Connection, _statement : DB::Statement) { cnn.unprepared.scalar("SELECT 3") },
+        ]
+        list_of_commands.each do |command|
+          cnn = DB.connect(server.url)
+          dropped, kept = cnn.prepared("SELECT 1"), cnn.prepared("SELECT 2")
+          server.hang_up
+          dropped.close
+          sleep 20.milliseconds # until the refusal of the packet has arrived
+
+          expect_raises(DB::ConnectionLost) { command.call(cnn, kept) }
+          cnn.close
+        end
       end
     end
   end
@@ -145,12 +214,16 @@ describe MySql::Statement do
     end
 
     it "stays open while its maker can still use it" do
-      DB.connect "#{db_url}&prepared_statements_cache=false" do |cnn|
-        statement = cnn.prepared("SELECT 1")
-        2.times { statement.scalar.should eq(1) }
-        cnn.unprepared.scalar(held_by(cnn)).should eq(1)
-        statement.close
-        cnn.unprepared.scalar(held_by(cnn)).should eq(0)
+      DB.open "#{db_url}&prepared_statements_cache=false" do |db|
+        DB.connect "#{db_url}&prepared_statements_cache=false" do |single|
+          [single, db.checkout].each do |cnn|
+            statement = cnn.prepared("SELECT 1")
+            2.times { statement.scalar.should eq(1) }
+            cnn.unprepared.scalar(held_by(cnn)).should eq(1)
+            statement.close
+            cnn.unprepared.scalar(held_by(cnn)).should eq(0)
+          end
+        end
       end
     end
 

@@ -92,6 +92,12 @@ class MySql::Connection < DB::Connection
 
   @server_version : String = ""
 
+  # :nodoc:
+  #
+  # True from the start of `#close`. The quit packet frees every statement of
+  # the connection, so a statement closed from then on sends nothing.
+  getter? closing : Bool = false
+
   def initialize(options : ::DB::Connection::Options, mysql_options : ::MySql::Connection::Options)
     super(options)
     @socket = uninitialized UNIXSocket | TCPSocket | TLS::Socket
@@ -191,6 +197,7 @@ class MySql::Connection < DB::Connection
   end
 
   def do_close
+    @closing = true
     super
 
     begin
@@ -251,6 +258,16 @@ class MySql::Connection < DB::Connection
 
     @socket << packet
     @socket.flush
+  end
+
+  # :nodoc:
+  #
+  # Sends a command that the server answers. When it cannot be sent, the
+  # connection is lost, and a pool runs the command on another one.
+  def write_command(&) : Nil
+    write_packet { |packet| yield packet }
+  rescue ex : IO::Error | Beryl::Error
+    raise DB::ConnectionLost.new(self, cause: ex)
   end
 
   # :nodoc:
@@ -417,7 +434,11 @@ class MySql::Connection < DB::Connection
   end
 
   def build_prepared_statement(query) : MySql::Statement
-    MySql::Statement.new(self, query)
+    statement = MySql::Statement.new(self, query)
+    # A statement that a pool runs by itself gives its connection back after one
+    # use. crystal-db marks it for closing only when a connection runs it.
+    statement.auto_close = !prepared_statements_cache? && auto_release && context.is_a?(DB::Database)
+    statement
   end
 
   def build_unprepared_statement(query) : MySql::UnpreparedStatement

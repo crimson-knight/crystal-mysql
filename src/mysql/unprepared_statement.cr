@@ -19,7 +19,7 @@ class MySql::UnpreparedStatement < DB::Statement
     raise "exec/query with args is not supported" if args.size > 0
 
     conn = self.conn
-    conn.write_packet do |packet|
+    conn.write_command do |packet|
       packet.write_byte 0x03u8
       packet << command
       # TODO to support args an interpolation needs to be done

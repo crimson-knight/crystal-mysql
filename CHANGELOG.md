@@ -1,3 +1,19 @@
+## v0.22.3 (unreleased, crimson-knight/crystal-mysql release/0.22)
+
+* Closing a prepared statement now frees it on the server
+  (`COM_STMT_CLOSE`). Before, every statement stayed there until its connection
+  closed, also one that a statement cache with a limit had dropped, and at
+  `max_prepared_stmt_count` (16,382 by default) the server refused the next
+  statement of every connection with error 1461.
+* With `prepared_statements_cache=false`, a statement is closed after its one
+  use: after a query, an `exec` and a failed one, on a connection and on a pool.
+  Before, one run by the pool, an `exec` or a failed query was never closed.
+* A command that cannot be sent because the server has ended the connection
+  raises `DB::ConnectionLost`, so a pool runs it on another connection. Before,
+  it raised `IO::Error`.
+* Upgrade note: with `prepared_statements_cache=false` each statement sends one
+  more small packet. The server does not answer it, so nothing waits for it.
+
 ## v0.22.2 (2026-12-27, crimson-knight/crystal-mysql release/0.22)
 
 * The driver now requires [Beryl 0.2.14](https://github.com/amberframework/beryl/releases/tag/v0.2.14).

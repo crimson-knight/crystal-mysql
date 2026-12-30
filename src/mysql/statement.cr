@@ -10,7 +10,7 @@ class MySql::Statement < DB::Statement
     conn = self.conn
 
     # http://dev.mysql.com/doc/internals/en/com-stmt-prepare.html#packet-COM_STMT_PREPARE
-    conn.write_packet do |packet|
+    conn.write_command do |packet|
       packet.write_byte 0x16u8
       packet << command
     end
@@ -40,7 +40,7 @@ class MySql::Statement < DB::Statement
 
   private def perform_exec_or_query(args : Enumerable)
     conn = self.conn
-    conn.write_packet do |packet|
+    conn.write_command do |packet|
       packet.write_byte 0x17u8
       packet.write_bytes @statement_id.not_nil!, IO::ByteFormat::LittleEndian
       packet.write_byte 0x00u8 # flags: CURSOR_TYPE_NO_CURSOR
@@ -89,6 +89,31 @@ class MySql::Statement < DB::Statement
         MySql::ResultSet.new(self, packet.read_lenenc_int(header))
       end
     end
+  end
+
+  # Closes an uncached statement before its connection goes back to the pool.
+  # crystal-db does that only after a result set, so an `exec` or a failed query
+  # would leave its statement on the server.
+  def release_connection : Nil
+    close if auto_close
+    super
+  end
+
+  # Tells the server to free this statement. The server sends no answer to that,
+  # so none is read. When the connection turns out to be lost, the statement went
+  # with it: the connection is closed, and nothing is raised.
+  protected def do_close : Nil
+    super
+    conn = self.conn
+    return if conn.closing?
+
+    # https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_close.html
+    conn.write_packet do |packet|
+      packet.write_byte 0x19u8
+      packet.write_bytes @statement_id, IO::ByteFormat::LittleEndian
+    end
+  rescue IO::Error | Beryl::Error
+    self.conn.close
   end
 
   protected def conn
