@@ -35,6 +35,8 @@ class ScriptedMysqlServer
   # The ids of the prepared statements the server holds for the current client.
   getter list_of_held_statement_ids = [] of UInt32
 
+  # The SQL of the last COM_STMT_PREPARE. A `DO` answers with OK, without rows.
+  @prepared_sql = ""
   @client : TCPSocket?
 
   # *kind* is `:text` (the trap lands on a COM_QUERY) or `:prepared` (on a
@@ -107,14 +109,17 @@ class ScriptedMysqlServer
       when 0x03_u8 # COM_QUERY (text protocol)
         serve_query(socket, text: true)
       when 0x16_u8 # COM_STMT_PREPARE
+        @prepared_sql = String.new(payload + 1)
         send_prepare_response(socket)
         list_of_held_statement_ids << @statement_id
         @statement_id &+= 1
       when 0x17_u8 # COM_STMT_EXECUTE (binary protocol)
-        if list_of_held_statement_ids.includes?(statement_id_in(payload))
-          serve_query(socket, text: false)
-        else
+        if !list_of_held_statement_ids.includes?(statement_id_in(payload))
           send_packet(socket, 1, err_packet(1243_u16, "Unknown prepared statement handler"))
+        elsif @prepared_sql.starts_with?("DO ")
+          send_ok(socket)
+        else
+          serve_query(socket, text: false)
         end
       when 0x19_u8 # COM_STMT_CLOSE — the server sends nothing back
         list_of_closed_statement_ids << statement_id_in(payload)

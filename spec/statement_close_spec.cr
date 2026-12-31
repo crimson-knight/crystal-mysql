@@ -344,7 +344,8 @@ describe MySql::Statement do
       with_scripted_server do |server|
         # A pool without idle connections closes a connection that comes back.
         DB.open "#{server.url}&prepared_statements_cache=false&max_idle_pool_size=0" do |db|
-          db.scalar("SELECT 1").should eq(123)
+          # crystal-db closes the statement of a result set by itself, so this is an exec.
+          db.exec("DO 1")
           commands_after(server, 4).should eq([COM_STMT_PREPARE, COM_STMT_EXECUTE, COM_STMT_CLOSE, COM_QUIT])
         end
       end
