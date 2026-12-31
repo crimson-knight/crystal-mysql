@@ -86,6 +86,9 @@ class ScriptedMysqlServer
     @connections_accepted += 1
     list_of_held_statement_ids.clear
     socket.sync = true
+    # An answer of several packets goes out without waiting for the client's
+    # system to acknowledge each one, about 40 ms on Linux.
+    socket.tcp_nodelay = true
     send_handshake(socket)
     read_client_packet(socket) # HandshakeResponse41; contents are not verified
     send_auth_ok(socket)
@@ -155,15 +158,13 @@ class ScriptedMysqlServer
   # ----- packet framing -------------------------------------------------------
 
   private def send_packet(socket : TCPSocket, seq : Int32, payload : Bytes) : Nil
-    header = Bytes.new(4)
-    length = payload.size
-    header[0] = (length & 0xff).to_u8
-    header[1] = ((length >> 8) & 0xff).to_u8
-    header[2] = ((length >> 16) & 0xff).to_u8
-    header[3] = (seq & 0xff).to_u8
-    socket.write(header)
-    socket.write(payload)
-    socket.flush
+    # One write for the whole packet: a second small write would wait until the
+    # client's system acknowledges the first.
+    packet = IO::Memory.new(payload.size + 4)
+    write_fixed_int(packet, payload.size, 3)
+    packet.write_byte((seq & 0xff).to_u8)
+    packet.write(payload)
+    socket.write(packet.to_slice)
   end
 
   private def read_client_packet(socket : TCPSocket) : Bytes

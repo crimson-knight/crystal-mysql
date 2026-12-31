@@ -97,6 +97,24 @@ private def with_tls_connection(way : String, stays_open = 300.milliseconds, &) 
   end
 end
 
+# Linux holds an acknowledgment back for at least this long. With Nagle's
+# algorithm, a command after a close waits for that.
+SHORTEST_DELAY_ON_LINUX = 40.milliseconds
+
+# Each run prepares, executes and closes a statement, so from the second run on
+# the first command follows a close. The fastest one says whether a wait is part
+# of every run: a busy machine makes some runs slow, not all fifty.
+private def fastest_run_after_a_close(connection : DB::Connection) : Time::Span
+  connection.scalar("SELECT 1")
+  Array.new(50) { Time.measure { connection.scalar("SELECT 1") } }.min
+end
+
+private def tcp_nodelay_of(connection : DB::Connection) : Bool
+  socket = connection.as(MySql::Connection).@socket
+  socket = socket.io if socket.is_a?(MySql::TLS::Socket)
+  socket.as(TCPSocket).tcp_nodelay?
+end
+
 private def with_scripted_server(statement_id : UInt32 = 1_u32, &)
   server = ScriptedMysqlServer.new(:none, 0, statement_id: statement_id)
   yield server
@@ -258,6 +276,33 @@ describe MySql::Statement do
           cnn.prepared("SELECT 5").close
         end
         2.times { db.scalar("SELECT 5").should eq(5) }
+      end
+    end
+
+    [1, 5, 9].each do |count|
+      it "runs a closed statement again with other values, #{count} parameters" do
+        sum = Array.new(count, "COALESCE(?, 0)").join(" + ")
+        DB.connect db_url do |cnn|
+          statement = cnn.prepared("SELECT CAST(#{sum} AS SIGNED)")
+          first = Array.new(count) { |index| index.as(DB::Any) }
+          first[0] = 1000
+          statement.scalar(args: first).should eq(1000 + first[1..].sum(&.as(Int32)))
+          statement.close
+
+          [first.reverse, first.map { nil.as(DB::Any) }, first].each do |values|
+            statement.scalar(args: values).should eq(values.compact.sum(&.as(Int32)))
+          end
+          cnn.unprepared.scalar(held_by(cnn)).should eq(0)
+        end
+      end
+    end
+
+    {"plain" => "disabled", "with TLS" => "required"}.each do |name, mode|
+      it "lets the next command go out at once, #{name}" do
+        DB.connect "#{db_url}&ssl-mode=#{mode}&prepared_statements_cache=false" do |cnn|
+          tcp_nodelay_of(cnn).should be_true
+          fastest_run_after_a_close(cnn).should be < SHORTEST_DELAY_ON_LINUX / 2
+        end
       end
     end
 
@@ -442,6 +487,22 @@ describe MySql::Statement do
         [4, 5].each do |value|
           statement.scalar(value).should eq(value)
           cnn.unprepared.scalar(held_by(cnn)).should eq(0)
+        end
+      end
+    end
+
+    it "stays until the end of a held connection when a `prepared` call of it made the statement" do
+      list_of_calls = [
+        ->(cnn : DB::Connection) { cnn.prepared.exec("DO 1"); nil },
+        ->(cnn : DB::Connection) { cnn.prepared.scalar("SELECT 1"); nil },
+        ->(cnn : DB::Connection) { cnn.prepared.query("SELECT 1", &.move_next); nil },
+        ->(cnn : DB::Connection) { cnn.prepared.query_one("SELECT 1", as: Int64); nil },
+        ->(cnn : DB::Connection) { cnn.prepared.query_all("SELECT 1", as: Int64); nil },
+      ]
+      DB.connect "#{db_url}&prepared_statements_cache=false" do |cnn|
+        list_of_calls.each_with_index(1) do |call, held|
+          call.call(cnn)
+          cnn.unprepared.scalar(held_by(cnn)).should eq(held)
         end
       end
     end

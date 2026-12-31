@@ -9,17 +9,19 @@
   same SQL is prepared anew. A closed statement that is run again is prepared
   for that run and freed after it.
 * With `prepared_statements_cache=false`, a statement is closed after its one
-  use: after a query on a connection, and after a query, an `exec` and a failed
-  one on a pool. Before, one run by the pool was never closed. One limit
-  remains: on a connection that you hold, a statement made by
-  `connection.prepared.exec` or `connection.prepared.scalar` stays until that
-  connection closes.
+  use: after a query, an `exec`, a `scalar` and a failed one, on a connection and
+  on a pool. Before, only a result set on a connection closed its statement.
+  One limit remains: on a connection that you hold, a statement made by
+  `connection.prepared.exec`, `.scalar`, `.query`, `.query_one` or `.query_all`
+  stays until that connection closes.
 * A command that cannot be sent because the server has ended the connection
   raises `DB::ConnectionLost`, so a pool runs it on another connection. Before,
   it raised `IO::Error`, or `Beryl::TLS::ConnectionClosed` over TLS. That error
   is now the `cause`.
 * Upgrade note: with `prepared_statements_cache=false` each statement sends one
-  more small packet. The server does not answer it, so nothing waits for it.
+  more small packet, which the server does not answer. The driver sets
+  `TCP_NODELAY` on its TCP connections, plain and with TLS, so the next command
+  goes out at once; without it, that command waited about 40 ms on Linux.
 
 ## v0.22.2 (2026-12-27, crimson-knight/crystal-mysql release/0.22)
 

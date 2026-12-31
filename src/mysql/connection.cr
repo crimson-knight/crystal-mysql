@@ -111,7 +111,12 @@ class MySql::Connection < DB::Connection
         case transport.scheme
         when "tcp"
           hostname = transport.host || raise "Missing host in transport #{transport}"
-          TCPSocket.new(hostname, transport.port)
+          tcp_socket = TCPSocket.new(hostname, transport.port)
+          # The close of a statement has no answer. With Nagle's algorithm the
+          # next command would wait until the server's system acknowledges the
+          # close, about 40 ms on Linux.
+          tcp_socket.tcp_nodelay = true
+          tcp_socket
         when "unix"
           UNIXSocket.new(transport.path)
         else
