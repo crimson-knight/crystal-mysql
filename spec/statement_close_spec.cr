@@ -204,6 +204,15 @@ describe MySql::Statement do
       end
     end
 
+    it "leaves another statement of the same SQL in the cache" do
+      DB.connect db_url do |cnn|
+        cached = cnn.prepared("SELECT 1")
+        MySql::Statement.new(cnn, "SELECT 1").close
+        cnn.prepared("SELECT 1").same?(cached).should be_true
+        cnn.unprepared.scalar(held_by(cnn)).should eq(1)
+      end
+    end
+
     # Rules:
     # - A statement is freed once. Its SQL is then prepared again when it is used.
     # - A closed statement that is run again is prepared for that run and freed after it.
