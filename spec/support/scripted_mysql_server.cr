@@ -28,6 +28,16 @@ class ScriptedMysqlServer
   # fresh connection (for example after a double release closed the live one)
   # shows up here as a second accept.
   getter connections_accepted : Int32 = 0
+  # The first byte of every command received, in order.
+  getter list_of_commands = [] of UInt8
+  # The id in every COM_STMT_CLOSE received, in order.
+  getter list_of_closed_statement_ids = [] of UInt32
+  # The ids of the prepared statements the server holds for the current client.
+  getter list_of_held_statement_ids = [] of UInt32
+
+  # The SQL of the last COM_STMT_PREPARE. A `DO` answers with OK, without rows.
+  @prepared_sql = ""
+  @client : TCPSocket?
 
   # *kind* is `:text` (the trap lands on a COM_QUERY) or `:prepared` (on a
   # COM_STMT_EXECUTE). The first matching command gets the scripted ending; every
@@ -39,6 +49,7 @@ class ScriptedMysqlServer
     @error_message : String = "Query execution was interrupted, maximum statement execution time exceeded",
     @ending : Ending = Ending::Error,
     @long_value : String = "abc",
+    @statement_id : UInt32 = 1_u32,
   )
     @server = TCPServer.new("127.0.0.1", 0)
     @port = @server.local_address.port
@@ -56,8 +67,15 @@ class ScriptedMysqlServer
     # already closed
   end
 
+  # Ends the current client's connection, as a server restart does. The client's
+  # side notices it later.
+  def hang_up : Nil
+    @client.try(&.close)
+  end
+
   private def accept_loop : Nil
     while socket = @server.accept?
+      @client = socket
       handle_connection(socket)
     end
   rescue
@@ -66,7 +84,11 @@ class ScriptedMysqlServer
 
   private def handle_connection(socket : TCPSocket) : Nil
     @connections_accepted += 1
+    list_of_held_statement_ids.clear
     socket.sync = true
+    # An answer of several packets goes out without waiting for the client's
+    # system to acknowledge each one, about 40 ms on Linux.
+    socket.tcp_nodelay = true
     send_handshake(socket)
     read_client_packet(socket) # HandshakeResponse41; contents are not verified
     send_auth_ok(socket)
@@ -82,21 +104,39 @@ class ScriptedMysqlServer
       payload = read_client_packet(socket)
       return if payload.empty?
 
+      list_of_commands << payload[0]
       case payload[0]
       when 0x01_u8 # COM_QUIT
+        # A reset leaves no port waiting. Thousands of connections in a few
+        # seconds would otherwise use up the ports of the machine.
+        socket.linger = 0
         return
       when 0x03_u8 # COM_QUERY (text protocol)
         serve_query(socket, text: true)
       when 0x16_u8 # COM_STMT_PREPARE
+        @prepared_sql = String.new(payload + 1)
         send_prepare_response(socket)
+        list_of_held_statement_ids << @statement_id
+        @statement_id &+= 1
       when 0x17_u8 # COM_STMT_EXECUTE (binary protocol)
-        serve_query(socket, text: false)
+        if !list_of_held_statement_ids.includes?(statement_id_in(payload))
+          send_packet(socket, 1, err_packet(1243_u16, "Unknown prepared statement handler"))
+        elsif @prepared_sql.starts_with?("DO ")
+          send_ok(socket)
+        else
+          serve_query(socket, text: false)
+        end
       when 0x19_u8 # COM_STMT_CLOSE — the server sends nothing back
-        next
+        list_of_closed_statement_ids << statement_id_in(payload)
+        list_of_held_statement_ids.delete(statement_id_in(payload))
       else
         send_ok(socket) # COM_PING, SET, and anything else the pool sends
       end
     end
+  end
+
+  private def statement_id_in(payload : Bytes) : UInt32
+    IO::ByteFormat::LittleEndian.decode(UInt32, payload[1, 4])
   end
 
   private def serve_query(socket : TCPSocket, text : Bool) : Nil
@@ -118,15 +158,13 @@ class ScriptedMysqlServer
   # ----- packet framing -------------------------------------------------------
 
   private def send_packet(socket : TCPSocket, seq : Int32, payload : Bytes) : Nil
-    header = Bytes.new(4)
-    length = payload.size
-    header[0] = (length & 0xff).to_u8
-    header[1] = ((length >> 8) & 0xff).to_u8
-    header[2] = ((length >> 16) & 0xff).to_u8
-    header[3] = (seq & 0xff).to_u8
-    socket.write(header)
-    socket.write(payload)
-    socket.flush
+    # One write for the whole packet: a second small write would wait until the
+    # client's system acknowledges the first.
+    packet = IO::Memory.new(payload.size + 4)
+    write_fixed_int(packet, payload.size, 3)
+    packet.write_byte((seq & 0xff).to_u8)
+    packet.write(payload)
+    socket.write(packet.to_slice)
   end
 
   private def read_client_packet(socket : TCPSocket) : Bytes
@@ -189,12 +227,12 @@ class ScriptedMysqlServer
 
   private def send_prepare_response(socket : TCPSocket) : Nil
     io = IO::Memory.new
-    io.write_byte(0x00_u8)    # OK status
-    write_fixed_int(io, 1, 4) # statement id
-    write_fixed_int(io, 1, 2) # number of columns
-    write_fixed_int(io, 0, 2) # number of params
-    io.write_byte(0x00_u8)    # reserved
-    write_fixed_int(io, 0, 2) # warning count
+    io.write_byte(0x00_u8)                # OK status
+    write_fixed_int(io, @statement_id, 4) # statement id
+    write_fixed_int(io, 1, 2)             # number of columns
+    write_fixed_int(io, 0, 2)             # number of params
+    io.write_byte(0x00_u8)                # reserved
+    write_fixed_int(io, 0, 2)             # warning count
     send_packet(socket, 1, io.to_slice)
     send_packet(socket, 2, column_definition("c", 0x03_u8)) # LONG
     send_packet(socket, 3, eof_packet)
@@ -277,13 +315,13 @@ class ScriptedMysqlServer
     io.to_slice
   end
 
-  private def err_packet : Bytes
+  private def err_packet(code : UInt16 = @error_code, message : String = @error_message) : Bytes
     io = IO::Memory.new
     io.write_byte(0xff_u8)
-    write_fixed_int(io, @error_code.to_i, 2) # error code
-    io.write_byte('#'.ord.to_u8)             # SQL-state marker
-    io << "HY000"                            # SQL state
-    io << @error_message                     # message runs to the end of the packet
+    write_fixed_int(io, code.to_i, 2) # error code
+    io.write_byte('#'.ord.to_u8)      # SQL-state marker
+    io << "HY000"                     # SQL state
+    io << message                     # message runs to the end of the packet
     io.to_slice
   end
 
