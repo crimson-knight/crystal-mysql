@@ -243,6 +243,15 @@ class MySql::Connection < DB::Connection
 
   # :nodoc:
   def write_packet(seq = 0, &)
+    send_packet(seq) { |packet| yield packet }
+  end
+
+  # :nodoc:
+  #
+  # Writes a packet to the socket. The close of a statement calls this one: a
+  # library may reopen `#write_packet` to refuse the commands of an app, and a
+  # refused close would hide the error that the app has to see.
+  def send_packet(seq = 0, &) : Nil
     content = IO::Memory.new
     yield WritePacket.new(content, self)
     bytesize = content.bytesize
@@ -431,6 +440,15 @@ class MySql::Connection < DB::Connection
   # The version the server sent in its handshake. MariaDB before 11 prefixes it with `"5.5.5-"`.
   def server_version : String?
     @server_version
+  end
+
+  # :nodoc:
+  #
+  # Takes *statement* out of the cache, so the next use of its SQL prepares it
+  # again. `DB::StringKeyCache` of crystal-db 0.15.0 cannot drop a single value.
+  def forget_statement(statement : MySql::Statement) : Nil
+    cache = @statements_cache.@cache
+    cache.delete(statement.command) if cache[statement.command]?.same?(statement)
   end
 
   def build_prepared_statement(query) : MySql::Statement

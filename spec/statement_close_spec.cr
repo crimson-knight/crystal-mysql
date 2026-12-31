@@ -3,6 +3,7 @@ require "./support/scripted_mysql_server"
 
 COM_QUIT         = 0x01_u8
 COM_QUERY        = 0x03_u8
+COM_PING         = 0x0e_u8
 COM_STMT_PREPARE = 0x16_u8
 COM_STMT_EXECUTE = 0x17_u8
 COM_STMT_CLOSE   = 0x19_u8
@@ -11,6 +12,29 @@ COM_STMT_CLOSE   = 0x19_u8
 private def held_by(connection : DB::Connection) : String
   thread_id = connection.unprepared.scalar("SELECT PS_CURRENT_THREAD_ID()")
   "SELECT COUNT(*) FROM performance_schema.prepared_statements_instances WHERE OWNER_THREAD_ID = #{thread_id}"
+end
+
+# A library may refuse commands by reopening `#write_packet`, as Grant does in a
+# transaction that the server has rolled back.
+class MySql::Connection
+  property? refuses_after_error : Bool = false
+  @has_failed_command = false
+
+  def write_packet(seq = 0, &)
+    raise "The command was not sent" if @has_failed_command
+    previous_def(seq) { |packet| yield packet }
+  end
+
+  def handle_err_packet(packet)
+    @has_failed_command = refuses_after_error?
+    previous_def
+  end
+end
+
+private def end_from_the_server(connection : DB::Connection) : Nil
+  id = connection.unprepared.scalar("SELECT CONNECTION_ID()")
+  DB.connect(db_url, &.unprepared.exec("KILL #{id}"))
+  sleep 50.milliseconds # until the end of the connection has arrived
 end
 
 private def with_scripted_server(statement_id : UInt32 = 1_u32, &)
@@ -22,11 +46,64 @@ end
 
 # Waits until the server has seen *count* commands, at most two seconds.
 private def commands_after(server : ScriptedMysqlServer, count : Int32) : Array(UInt8)
-  2000.times do
+  20_000.times do
     break if server.list_of_commands.size >= count
-    sleep 1.millisecond
+    sleep 0.1.milliseconds
   end
   server.list_of_commands
+end
+
+# Takes the steps of *order* and returns the commands that the rules ask for,
+# up to the end of the connection.
+private def follow(order, cached : Bool, session : DB::Connection | DB::Database) : Array(UInt8)
+  statements = [] of DB::Statement
+  cached_sql = Set(String).new
+  expected = [] of UInt8
+  order.each_with_index do |step, index|
+    on_connection(session) do |cnn|
+      statement = step == :close_last ? statements.last? : statements.first?
+      case step
+      when :prepare
+        next if cnn.closed?
+        statements << cnn.prepared("SELECT #{index}")
+        expected << COM_STMT_PREPARE
+        cached_sql << "SELECT #{index}" if cached
+      when :use_first_sql
+        next if cnn.closed? || statement.nil?
+        cnn.scalar(statement.command).should eq(123)
+        expected << COM_STMT_PREPARE unless cached_sql.includes?(statement.command)
+        expected << COM_STMT_EXECUTE
+        cached ? cached_sql << statement.command : expected << COM_STMT_CLOSE
+      when :run_first
+        next if cnn.closed? || statement.nil?
+        statement.scalar.should eq(123)
+        expected << COM_STMT_PREPARE if statement.closed?
+        expected << COM_STMT_EXECUTE
+        expected << COM_STMT_CLOSE if statement.closed?
+      when :close_connection
+        expected << COM_QUIT unless cnn.closed?
+        cnn.close
+      else
+        next unless statement
+        unless statement.closed? || cnn.closed?
+          expected << COM_STMT_CLOSE
+          cached_sql.delete(statement.command)
+        end
+        statement.close
+        statement.closed?.should be_true
+      end
+    end
+  end
+  expected << COM_QUIT unless expected.last? == COM_QUIT
+  expected
+end
+
+private def on_connection(session : DB::Connection | DB::Database, &) : Nil
+  if session.is_a?(DB::Database)
+    session.using_connection { |cnn| yield cnn }
+  else
+    yield session
+  end
 end
 
 describe MySql::Statement do
@@ -91,6 +168,7 @@ describe MySql::Statement do
             statement.closed?.should be_true
             cnn.unprepared.scalar("SELECT reuse").should eq("reused")
           end
+          commands_after(server, 4).should eq([COM_STMT_PREPARE, COM_STMT_CLOSE, COM_QUERY, COM_QUIT])
           server.list_of_closed_statement_ids.should eq([statement_id])
         end
       end
@@ -109,39 +187,44 @@ describe MySql::Statement do
       end
     end
 
-    # Rules: an open statement is freed once, a closed one sends nothing, a closed
-    # connection sends nothing, and the quit packet frees what is still open.
-    it "sends exactly what every order of four steps asks for" do
-      steps = {:prepare, :query, :close_first, :close_last, :close_connection}
-      with_scripted_server do |server|
-        Indexable.each_cartesian(Array.new(4) { steps }) do |order|
-          cnn = DB.connect(server.url)
-          statements = [] of DB::Statement
-          expected = [] of UInt8
-          order.each_with_index do |step, index|
-            next if expected.last? == COM_QUIT && !step.in?(:close_first, :close_last)
-            case step
-            when :prepare
-              statements << cnn.prepared("SELECT #{index}")
-              expected << COM_STMT_PREPARE
-            when :query
-              cnn.unprepared.scalar("SELECT reuse").should eq("reused")
-              expected << COM_QUERY
-            when :close_connection
-              cnn.close
-              expected << COM_QUIT
-            else
-              next unless statement = step == :close_first ? statements.first? : statements.last?
-              expected << COM_STMT_CLOSE unless statement.closed?
-              statement.close
-              statement.closed?.should be_true
-            end
-          end
-          cnn.close
-          expected << COM_QUIT unless expected.last? == COM_QUIT
+    it "lets the same SQL run again, on its connection and through the pool" do
+      DB.open "#{db_url}&max_pool_size=1" do |db|
+        db.using_connection do |cnn|
+          statement = cnn.prepared("SELECT 5")
+          statement.close
+          cnn.scalar("SELECT 5").should eq(5)
+          cnn.prepared("SELECT 5").should_not be(statement)
+          cnn.unprepared.scalar(held_by(cnn)).should eq(1)
 
-          commands_after(server, expected.size).should eq(expected)
-          server.list_of_commands.clear
+          statement.scalar.should eq(5)
+          cnn.unprepared.scalar(held_by(cnn)).should eq(1)
+          cnn.prepared("SELECT 5").close
+        end
+        2.times { db.scalar("SELECT 5").should eq(5) }
+      end
+    end
+
+    # Rules:
+    # - A statement is freed once. Its SQL is then prepared again when it is used.
+    # - A closed statement that is run again is prepared for that run and freed after it.
+    # - Without a cache, a query frees its statement.
+    # - A closed connection sends nothing, and the quit packet frees what is still open.
+    [{"a connection", true}, {"a connection", false}, {"a pool", true}, {"a pool", false}].each do |place, cached|
+      it "sends exactly what every order of four steps on #{place} asks for, #{cached ? "with" : "without"} a cache" do
+        steps = [:prepare, :use_first_sql, :run_first, :close_first, :close_last]
+        # A pool opens another connection in place of a closed one.
+        steps << :close_connection if place == "a connection"
+        with_scripted_server do |server|
+          url = "#{server.url}&max_pool_size=1&prepared_statements_cache=#{cached}"
+          Indexable.each_cartesian(Array.new(4) { steps }) do |order|
+            server.list_of_commands.clear
+            if place == "a pool"
+              expected = DB.open(url) { |db| follow(order, cached, db) }
+            else
+              expected = DB.connect(url) { |cnn| follow(order, cached, cnn) }
+            end
+            commands_after(server, expected.size).should eq(expected)
+          end
         end
       end
     end
@@ -158,6 +241,38 @@ describe MySql::Statement do
           sleep 20.milliseconds # until the refusal of the packet has arrived
         end
         cnn.closed?.should be_true
+      end
+    end
+
+    it "raises nothing over TLS either, where Beryl refuses to write after a failure" do
+      DB.connect "#{db_url}&ssl-mode=required" do |cnn|
+        cnn = cnn.as(MySql::Connection)
+        statement = cnn.prepared("SELECT 1")
+        end_from_the_server(cnn)
+        expect_raises(IO::Error) do
+          3.times do
+            cnn.send_packet(&.write_byte(COM_PING))
+            sleep 20.milliseconds # until the refusal of the packet has arrived
+          end
+        end
+        cnn.closed?.should be_false
+
+        statement.close
+        cnn.closed?.should be_true
+      end
+    end
+
+    it "reports a lost connection to the next command over TLS" do
+      DB.connect "#{db_url}&ssl-mode=required" do |cnn|
+        statements = (1..3).map { |i| cnn.prepared("SELECT #{i}") }
+        end_from_the_server(cnn)
+        statements.each do |statement|
+          statement.close
+          sleep 20.milliseconds # until the refusal of the packet has arrived
+        end
+
+        error = expect_raises(DB::ConnectionLost) { cnn.unprepared.scalar("SELECT 4") }
+        error.cause.should be_a(Beryl::Error)
       end
     end
 
@@ -184,7 +299,8 @@ describe MySql::Statement do
           dropped.close
           sleep 20.milliseconds # until the refusal of the packet has arrived
 
-          expect_raises(DB::ConnectionLost) { command.call(cnn, kept) }
+          error = expect_raises(DB::ConnectionLost) { command.call(cnn, kept) }
+          error.cause.should be_a(IO::Error)
           cnn.close
         end
       end
@@ -209,6 +325,37 @@ describe MySql::Statement do
           session.scalar("select n from numbers where n = ?", 1).should eq(1)
           session.unprepared.scalar(count).should eq(0)
           session.release if session.is_a?(DB::Connection)
+        end
+      end
+    end
+
+    it "goes to the server when a library refuses every command, and the app sees the server's error" do
+      DB.connect "#{db_url}&prepared_statements_cache=false" do |cnn|
+        count = held_by(cnn)
+        cnn.as(MySql::Connection).refuses_after_error = true
+        expect_raises(MySql::Connection::PacketError, /Error 1242: Subquery returns more than 1 row/) do
+          cnn.exec "do (select 1 union select 2)"
+        end
+        DB.connect(db_url, &.unprepared.scalar(count)).should eq(0)
+      end
+    end
+
+    it "is closed before its connection leaves" do
+      with_scripted_server do |server|
+        # A pool without idle connections closes a connection that comes back.
+        DB.open "#{server.url}&prepared_statements_cache=false&max_idle_pool_size=0" do |db|
+          db.scalar("SELECT 1").should eq(123)
+          commands_after(server, 4).should eq([COM_STMT_PREPARE, COM_STMT_EXECUTE, COM_STMT_CLOSE, COM_QUIT])
+        end
+      end
+    end
+
+    it "runs a built statement twice, each time freed after its use" do
+      DB.connect "#{db_url}&prepared_statements_cache=false" do |cnn|
+        statement = cnn.build("SELECT ?")
+        [4, 5].each do |value|
+          statement.scalar(value).should eq(value)
+          cnn.unprepared.scalar(held_by(cnn)).should eq(0)
         end
       end
     end

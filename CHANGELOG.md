@@ -5,12 +5,19 @@
   closed, also one that a statement cache with a limit had dropped, and at
   `max_prepared_stmt_count` (16,382 by default) the server refused the next
   statement of every connection with error 1461.
+* A closed statement leaves its connection's statement cache at once, so the
+  same SQL is prepared anew. A closed statement that is run again is prepared
+  for that run and freed after it.
 * With `prepared_statements_cache=false`, a statement is closed after its one
-  use: after a query, an `exec` and a failed one, on a connection and on a pool.
-  Before, one run by the pool, an `exec` or a failed query was never closed.
+  use: after a query on a connection, and after a query, an `exec` and a failed
+  one on a pool. Before, one run by the pool was never closed. One limit
+  remains: on a connection that you hold, a statement made by
+  `connection.prepared.exec` or `connection.prepared.scalar` stays until that
+  connection closes.
 * A command that cannot be sent because the server has ended the connection
   raises `DB::ConnectionLost`, so a pool runs it on another connection. Before,
-  it raised `IO::Error`.
+  it raised `IO::Error`, or `Beryl::TLS::ConnectionClosed` over TLS. That error
+  is now the `cause`.
 * Upgrade note: with `prepared_statements_cache=false` each statement sends one
   more small packet. The server does not answer it, so nothing waits for it.
 

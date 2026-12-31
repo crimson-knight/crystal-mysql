@@ -32,6 +32,8 @@ class ScriptedMysqlServer
   getter list_of_commands = [] of UInt8
   # The id in every COM_STMT_CLOSE received, in order.
   getter list_of_closed_statement_ids = [] of UInt32
+  # The ids of the prepared statements the server holds for the current client.
+  getter list_of_held_statement_ids = [] of UInt32
 
   @client : TCPSocket?
 
@@ -81,6 +83,7 @@ class ScriptedMysqlServer
 
   private def handle_connection(socket : TCPSocket) : Nil
     @connections_accepted += 1
+    list_of_held_statement_ids.clear
     socket.sync = true
     send_handshake(socket)
     read_client_packet(socket) # HandshakeResponse41; contents are not verified
@@ -105,14 +108,25 @@ class ScriptedMysqlServer
         serve_query(socket, text: true)
       when 0x16_u8 # COM_STMT_PREPARE
         send_prepare_response(socket)
+        list_of_held_statement_ids << @statement_id
+        @statement_id &+= 1
       when 0x17_u8 # COM_STMT_EXECUTE (binary protocol)
-        serve_query(socket, text: false)
+        if list_of_held_statement_ids.includes?(statement_id_in(payload))
+          serve_query(socket, text: false)
+        else
+          send_packet(socket, 1, err_packet(1243_u16, "Unknown prepared statement handler"))
+        end
       when 0x19_u8 # COM_STMT_CLOSE — the server sends nothing back
-        list_of_closed_statement_ids << IO::ByteFormat::LittleEndian.decode(UInt32, payload[1, 4])
+        list_of_closed_statement_ids << statement_id_in(payload)
+        list_of_held_statement_ids.delete(statement_id_in(payload))
       else
         send_ok(socket) # COM_PING, SET, and anything else the pool sends
       end
     end
+  end
+
+  private def statement_id_in(payload : Bytes) : UInt32
+    IO::ByteFormat::LittleEndian.decode(UInt32, payload[1, 4])
   end
 
   private def serve_query(socket : TCPSocket, text : Bool) : Nil
@@ -293,13 +307,13 @@ class ScriptedMysqlServer
     io.to_slice
   end
 
-  private def err_packet : Bytes
+  private def err_packet(code : UInt16 = @error_code, message : String = @error_message) : Bytes
     io = IO::Memory.new
     io.write_byte(0xff_u8)
-    write_fixed_int(io, @error_code.to_i, 2) # error code
-    io.write_byte('#'.ord.to_u8)             # SQL-state marker
-    io << "HY000"                            # SQL state
-    io << @error_message                     # message runs to the end of the packet
+    write_fixed_int(io, code.to_i, 2) # error code
+    io.write_byte('#'.ord.to_u8)      # SQL-state marker
+    io << "HY000"                     # SQL state
+    io << message                     # message runs to the end of the packet
     io.to_slice
   end
 
