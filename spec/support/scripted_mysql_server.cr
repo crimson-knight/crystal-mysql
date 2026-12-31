@@ -105,6 +105,9 @@ class ScriptedMysqlServer
       list_of_commands << payload[0]
       case payload[0]
       when 0x01_u8 # COM_QUIT
+        # A reset leaves no port waiting. Thousands of connections in a few
+        # seconds would otherwise use up the ports of the machine.
+        socket.linger = 0
         return
       when 0x03_u8 # COM_QUERY (text protocol)
         serve_query(socket, text: true)
