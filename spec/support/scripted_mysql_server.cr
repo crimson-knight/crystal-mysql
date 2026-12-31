@@ -67,11 +67,10 @@ class ScriptedMysqlServer
     # already closed
   end
 
-  # Ends the current client's connection, as a server restart does. Returns once
-  # the client's side has the end of the stream.
+  # Ends the current client's connection, as a server restart does. The client's
+  # side notices it later.
   def hang_up : Nil
     @client.try(&.close)
-    sleep 20.milliseconds
   end
 
   private def accept_loop : Nil

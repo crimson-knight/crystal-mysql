@@ -1,5 +1,6 @@
 require "./spec_helper"
 require "./support/scripted_mysql_server"
+require "./support/slow_relay"
 
 COM_QUIT         = 0x01_u8
 COM_QUERY        = 0x03_u8
@@ -31,10 +32,69 @@ class MySql::Connection
   end
 end
 
+# Waits until the block is true. Fails with *sentence* after five seconds.
+private def wait_until(sentence : String, &) : Nil
+  deadline = Time.instant + 5.seconds
+  until yield
+    fail "#{sentence} after five seconds" if Time.instant > deadline
+    sleep 0.1.milliseconds
+  end
+end
+
 private def end_from_the_server(connection : DB::Connection) : Nil
   id = connection.unprepared.scalar("SELECT CONNECTION_ID()")
-  DB.connect(db_url, &.unprepared.exec("KILL #{id}"))
-  sleep 50.milliseconds # until the end of the connection has arrived
+  DB.connect db_url do |other|
+    other.unprepared.exec("KILL #{id}")
+    count = "SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_ID = #{id}"
+    wait_until("The server still has the connection") { other.unprepared.scalar(count) == 0 }
+  end
+end
+
+# Writes until the connection refuses. How long that takes after the server's
+# end depends on the operating system and on what stands between the two.
+private def write_until_refused(connection : DB::Connection) : Nil
+  connection = connection.as(MySql::Connection)
+  wait_until("The connection still takes packets") do
+    connection.send_packet(&.write_byte(COM_PING))
+    false
+  rescue IO::Error | Beryl::Error
+    true
+  end
+  connection.closed?.should be_false
+end
+
+# The same below TLS, so that Beryl has not seen a failure yet.
+private def write_until_refused_below_tls(connection : DB::Connection) : Nil
+  tcp = connection.as(MySql::Connection).@socket.as(Beryl::TLS::Socket).io
+  wait_until("The socket still takes bytes") do
+    tcp.write_byte(0_u8)
+    tcp.flush
+    false
+  rescue IO::Error
+    true
+  end
+end
+
+# The two ways to a server: straight, and through a relay that notices the end
+# of a connection late.
+WAYS = {"straight", "through a slow relay"}
+
+# Yields the host and port that lead to *host* and *port* on that *way*.
+private def on_the_way(way : String, host : String, port : Int32, stays_open = 300.milliseconds, &) : Nil
+  return yield "#{host}:#{port}" if way == "straight"
+  relay = SlowRelay.new(host, port, stays_open)
+  begin
+    yield "127.0.0.1:#{relay.port}"
+  ensure
+    relay.stop
+  end
+end
+
+private def with_tls_connection(way : String, stays_open = 300.milliseconds, &) : Nil
+  server = URI.parse("mysql://#{database_host}")
+  on_the_way(way, server.host || "localhost", server.port || 3306, stays_open) do |address|
+    DB.connect("mysql://root@#{address}?ssl-mode=required") { |cnn| yield cnn }
+  end
 end
 
 private def with_scripted_server(statement_id : UInt32 = 1_u32, &)
@@ -44,12 +104,9 @@ ensure
   server.try &.stop
 end
 
-# Waits until the server has seen *count* commands, at most two seconds.
+# The commands the server has seen, once there are *count* of them.
 private def commands_after(server : ScriptedMysqlServer, count : Int32) : Array(UInt8)
-  20_000.times do
-    break if server.list_of_commands.size >= count
-    sleep 0.1.milliseconds
-  end
+  wait_until("The server has not seen #{count} commands") { server.list_of_commands.size >= count }
   server.list_of_commands
 end
 
@@ -238,50 +295,63 @@ describe MySql::Statement do
       end
     end
 
-    it "raises nothing when the server has ended the connection, and closes that connection" do
-      with_scripted_server do |server|
-        cnn = DB.connect(server.url)
-        statements = (1..3).map { |i| cnn.prepared("SELECT #{i}") }
-        server.hang_up
+    WAYS.each do |way|
+      it "raises nothing when the server has ended the connection, and closes that connection, #{way}" do
+        with_scripted_server do |server|
+          on_the_way(way, "127.0.0.1", server.port) do |address|
+            cnn = DB.connect("mysql://root@#{address}/?ssl-mode=disabled")
+            statement = cnn.prepared("SELECT 1")
+            server.hang_up
+            write_until_refused(cnn)
 
-        statements.each do |statement|
-          statement.close
-          statement.closed?.should be_true
-          sleep 20.milliseconds # until the refusal of the packet has arrived
-        end
-        cnn.closed?.should be_true
-      end
-    end
-
-    it "raises nothing over TLS either, where Beryl refuses to write after a failure" do
-      DB.connect "#{db_url}&ssl-mode=required" do |cnn|
-        cnn = cnn.as(MySql::Connection)
-        statement = cnn.prepared("SELECT 1")
-        end_from_the_server(cnn)
-        expect_raises(IO::Error) do
-          3.times do
-            cnn.send_packet(&.write_byte(COM_PING))
-            sleep 20.milliseconds # until the refusal of the packet has arrived
+            statement.close
+            statement.closed?.should be_true
+            cnn.closed?.should be_true
+            expect_raises(DB::ConnectionLost) { cnn.unprepared.scalar("SELECT 2") }
           end
         end
-        cnn.closed?.should be_false
+      end
 
-        statement.close
-        cnn.closed?.should be_true
+      it "raises nothing over TLS either, where Beryl refuses to write after a failure, #{way}" do
+        with_tls_connection(way) do |cnn|
+          statement = cnn.prepared("SELECT 1")
+          end_from_the_server(cnn)
+          write_until_refused(cnn)
+          expect_raises(Beryl::Error) { cnn.as(MySql::Connection).send_packet(&.write_byte(COM_PING)) }
+
+          statement.close
+          cnn.closed?.should be_true
+        end
+      end
+
+      it "reports a lost connection when Beryl refuses the next command, #{way}" do
+        with_tls_connection(way) do |cnn|
+          end_from_the_server(cnn)
+          write_until_refused(cnn)
+
+          error = expect_raises(DB::ConnectionLost) { cnn.unprepared.scalar("SELECT 4") }
+          error.cause.should be_a(Beryl::Error)
+        end
+      end
+
+      it "reports a lost connection when the socket below TLS refuses the next command, #{way}" do
+        with_tls_connection(way) do |cnn|
+          end_from_the_server(cnn)
+          write_until_refused_below_tls(cnn)
+
+          error = expect_raises(DB::ConnectionLost) { cnn.unprepared.scalar("SELECT 4") }
+          error.cause.should be_a(IO::Error)
+        end
       end
     end
 
-    it "reports a lost connection to the next command over TLS" do
-      DB.connect "#{db_url}&ssl-mode=required" do |cnn|
-        statements = (1..3).map { |i| cnn.prepared("SELECT #{i}") }
+    it "reports a lost connection over TLS when the answer to the next command is the end of the stream" do
+      # The relay takes the command, and nobody answers it.
+      with_tls_connection("through a slow relay", stays_open: 1.minute) do |cnn|
         end_from_the_server(cnn)
-        statements.each do |statement|
-          statement.close
-          sleep 20.milliseconds # until the refusal of the packet has arrived
-        end
 
         error = expect_raises(DB::ConnectionLost) { cnn.unprepared.scalar("SELECT 4") }
-        error.cause.should be_a(Beryl::Error)
+        error.cause.should be_a(IO::EOFError)
       end
     end
 
@@ -294,23 +364,26 @@ describe MySql::Statement do
       end
     end
 
-    it "reports a lost connection to the next command, whatever its kind" do
-      with_scripted_server do |server|
+    WAYS.each do |way|
+      it "reports a lost connection to the next command, whatever its kind, #{way}" do
         list_of_commands = [
           ->(_cnn : DB::Connection, statement : DB::Statement) { statement.scalar },
           ->(cnn : DB::Connection, _statement : DB::Statement) { cnn.prepared("SELECT 3").scalar },
           ->(cnn : DB::Connection, _statement : DB::Statement) { cnn.unprepared.scalar("SELECT 3") },
         ]
-        list_of_commands.each do |command|
-          cnn = DB.connect(server.url)
-          dropped, kept = cnn.prepared("SELECT 1"), cnn.prepared("SELECT 2")
-          server.hang_up
-          dropped.close
-          sleep 20.milliseconds # until the refusal of the packet has arrived
+        with_scripted_server do |server|
+          on_the_way(way, "127.0.0.1", server.port) do |address|
+            list_of_commands.each do |command|
+              cnn = DB.connect("mysql://root@#{address}/?ssl-mode=disabled")
+              statement = cnn.prepared("SELECT 1")
+              server.hang_up
+              write_until_refused(cnn)
 
-          error = expect_raises(DB::ConnectionLost) { command.call(cnn, kept) }
-          error.cause.should be_a(IO::Error)
-          cnn.close
+              error = expect_raises(DB::ConnectionLost) { command.call(cnn, statement) }
+              error.cause.should be_a(IO::Error)
+              cnn.close
+            end
+          end
         end
       end
     end
@@ -345,7 +418,10 @@ describe MySql::Statement do
         expect_raises(MySql::Connection::PacketError, /Error 1242: Subquery returns more than 1 row/) do
           cnn.exec "do (select 1 union select 2)"
         end
-        DB.connect(db_url, &.unprepared.scalar(count)).should eq(0)
+        # The close has no answer, so another connection may ask before it has arrived.
+        DB.connect db_url do |other|
+          wait_until("The server still holds the statement") { other.unprepared.scalar(count) == 0 }
+        end
       end
     end
 
@@ -384,17 +460,21 @@ describe MySql::Statement do
       end
     end
 
-    it "lets the pool answer on a new connection when the server ended the old one before the close" do
-      with_scripted_server do |server|
-        DB.open "#{server.url}&prepared_statements_cache=false" do |db|
-          rs = db.query("SELECT 1")
-          rs.move_next.should be_true
-          server.hang_up
-          rs.close
-          sleep 20.milliseconds # until the refusal of the packet has arrived
+    WAYS.each do |way|
+      it "lets the pool answer on a new connection when the server ended the old one before the close, #{way}" do
+        with_scripted_server do |server|
+          on_the_way(way, "127.0.0.1", server.port) do |address|
+            DB.open "mysql://root@#{address}/?ssl-mode=disabled&prepared_statements_cache=false" do |db|
+              rs = db.query("SELECT 1")
+              rs.move_next.should be_true
+              server.hang_up
+              write_until_refused(rs.statement.connection)
+              rs.close
 
-          db.scalar("SELECT 1").should eq(123)
-          server.connections_accepted.should eq(2)
+              db.scalar("SELECT 1").should eq(123)
+              server.connections_accepted.should eq(2)
+            end
+          end
         end
       end
     end
